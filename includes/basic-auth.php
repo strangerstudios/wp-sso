@@ -5,9 +5,42 @@
  */
 
 /**
+ * Check whether the current request is for the WP SSO check endpoint.
+ *
+ * The request must match one of the URLs that get_rest_url() can return for the
+ * route, relative to this site's home path (which includes the subsite folder on
+ * subfolder multisites). get_rest_url() itself isn't used because this can run
+ * before $wp_rewrite is set up.
+ *
+ * @return bool
+ */
+function wpsso_is_check_endpoint_request() {
+	$check_route  = '/wp-sso/v1/check';
+	$home_path    = untrailingslashit( (string) wp_parse_url( get_option( 'home' ), PHP_URL_PATH ) );
+	$request_uri  = isset( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '';
+	// Split off the query string by hand. wp_parse_url() would read a path starting with "//" as a host.
+	$request_path = untrailingslashit( explode( '?', $request_uri, 2 )[0] );
+
+	// A rest_route parameter decides which route WordPress serves, so if one is sent it must be ours,
+	// and the request must go to the site's front controller (plain permalinks: /index.php?rest_route=...).
+	if ( isset( $_GET['rest_route'] ) || isset( $_POST['rest_route'] ) ) {
+		$rest_route = isset( $_POST['rest_route'] ) ? $_POST['rest_route'] : $_GET['rest_route'];
+
+		return is_string( $rest_route )
+			&& untrailingslashit( $rest_route ) === $check_route
+			&& in_array( $request_path, array( $home_path, $home_path . '/index.php' ), true );
+	}
+
+	// Pretty permalinks (/wp-json/...) and index permalinks (/index.php/wp-json/...).
+	$route_path = '/' . rest_get_url_prefix() . $check_route;
+
+	return in_array( $request_path, array( $home_path . $route_path, $home_path . '/index.php' . $route_path ), true );
+}
+
+/**
  * Check for Basic Authentication headers.
  */
-function wpsso_json_basic_auth_handler( $user ) {	
+function wpsso_json_basic_auth_handler( $user ) {
 	global $wp_json_basic_auth_error;
 
 	$wp_json_basic_auth_error = null;
@@ -16,22 +49,9 @@ function wpsso_json_basic_auth_handler( $user ) {
 	if ( ! is_ssl() ) {
 		return $user;
 	}
-	
-	// Don't run unless using our route.	
-	// NOTE: Figure out why this isn't being set in $_REQUEST anymore.
-	if ( ! empty( $_REQUEST['rest_route'] ) ) {
-		$rest_route = '/' . rest_get_url_prefix() . $_REQUEST['rest_route'];
-	} else {
-		$rest_route = $_SERVER['REQUEST_URI'];
-	}
-	/*
-		NOTE: This new strpos check could open up an attack
-		where this string is pased as a parameter to a different API call.
-		To support subfolder multisites, we need to get the path of the subsite
-		and append that to the string we're testing against the $rest_route.
-		Then we can test if it === the $rest_route specifically.
-	*/
-	if ( strpos( $rest_route, '/' . rest_get_url_prefix() . '/wp-sso/v1/check' ) === false ) {
+
+	// Don't run unless using our route.
+	if ( ! wpsso_is_check_endpoint_request() ) {
 		return $user;
 	}
 
